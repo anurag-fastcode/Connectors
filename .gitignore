@@ -1,6 +1,8 @@
 .env
 
 storage/
+*.docx
+*.doc
 raw/
 # Python
 venv/
