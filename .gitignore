@@ -1,0 +1,23 @@
+.env
+
+storage/
+raw/
+# Python
+venv/
+chatbot/
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# macOS
+.DS_Store
+
+# Logs
+*.log
+
+# Docker
+*.override.yml

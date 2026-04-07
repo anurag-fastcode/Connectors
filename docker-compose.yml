@@ -1,0 +1,114 @@
+version: '3.8'
+
+# Data Ingestion Connectors — full stack
+# Includes: PostgreSQL, Milvus (etcd + MinIO + standalone)
+#
+# First-time setup:
+#   1. Stop any standalone containers: docker stop data-ingestion-pg
+#   2. docker compose up -d
+#   3. Apply migrations:
+#      docker compose exec postgres psql -U admin -d data_ingestion -f /migrations/schema.sql
+#      docker compose exec postgres psql -U admin -d data_ingestion -f /migrations/002_multi_tenancy.sql
+#      docker compose exec postgres psql -U admin -d data_ingestion -f /migrations/003_personal_user_mode.sql
+#
+# Subsequent runs: docker compose up -d
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16
+    container_name: data-ingestion-postgres
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: secret123
+      POSTGRES_DB: data_ingestion
+    ports:
+      - "5435:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./pipeline/migrations:/migrations:ro   # mount migrations for easy access
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d data_ingestion"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Milvus dependencies
+  # ---------------------------------------------------------------------------
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.18
+    container_name: data-ingestion-etcd
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: >
+      etcd
+      --advertise-client-urls=http://etcd:2379
+      --listen-client-urls=http://0.0.0.0:2379
+      --data-dir=/etcd
+    volumes:
+      - etcd_data:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:RELEASE.2023-03-20T20-16-18Z
+    container_name: data-ingestion-minio
+    environment:
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    command: server /minio_data --console-address ":9001"
+    ports:
+      - "9001:9001"    # MinIO console UI
+    volumes:
+      - minio_data:/minio_data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Milvus standalone
+  # ---------------------------------------------------------------------------
+  milvus:
+    image: milvusdb/milvus:v2.5.6
+    container_name: data-ingestion-milvus
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    ports:
+      - "19530:19530"   # gRPC (SDK)
+      - "9091:9091"     # HTTP health check
+    volumes:
+      - milvus_data:/var/lib/milvus
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  etcd_data:
+  minio_data:
+  milvus_data:
